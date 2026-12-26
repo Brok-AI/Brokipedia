@@ -1,0 +1,81 @@
+name: Build Brokipedia Desktop
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "Version, e.g. 1.1.0", required: true, default: "1.1.0" }
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, flag: --win }
+          - { os: macos-latest, flag: --mac }
+          - { os: ubuntu-latest, flag: --linux }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash, working-directory: desktop }
+    steps:
+      - name: Create Electron app
+        working-directory: .
+        env: { VERSION: "${{ inputs.version }}" }
+        run: |
+          mkdir desktop && cd desktop
+          cat > main.js <<'JS'
+          const { app, BrowserWindow, shell } = require("electron");
+          const URL_ = "https://brokipedia.code-barman.workers.dev";
+          const open = () => {
+            const win = new BrowserWindow({ width: 1200, height: 800, autoHideMenuBar: true });
+            win.webContents.setWindowOpenHandler(({ url }) => {
+              if (url.startsWith("https://")) shell.openExternal(url);
+              return { action: "deny" };
+            });
+            win.webContents.on("did-fail-load", (e, code, desc, url, isMain) => {
+              if (isMain && code !== -3) win.loadURL("data:text/html;charset=utf-8," +
+                encodeURIComponent('<p dir="rtl">اتصال برقرار نشد. <a href="' + URL_ + '">تلاش دوباره</a></p>'));
+            });
+            win.loadURL(URL_);
+          };
+          app.whenReady().then(open);
+          app.on("activate", () => BrowserWindow.getAllWindows().length || open());
+          app.on("window-all-closed", () => process.platform !== "darwin" && app.quit());
+          JS
+          cat > package.json <<JSON
+          {
+            "name": "brokipedia",
+            "version": "$VERSION",
+            "description": "Brokipedia desktop app",
+            "author": "Brok AI",
+            "main": "main.js",
+            "devDependencies": { "electron": "45.8.2", "electron-builder": "26.18.0" },
+            "build": {
+              "appId": "ai.brok.brokipedia",
+              "productName": "Brokipedia",
+              "files": ["main.js"],
+              "win": { "target": "nsis", "artifactName": "Brokipedia-windows.\${ext}" },
+              "mac": { "target": "dmg", "identity": null, "artifactName": "Brokipedia-macos.\${ext}" },
+              "linux": { "target": "AppImage", "artifactName": "Brokipedia-linux.\${ext}" }
+            }
+          }
+          JSON
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm install
+      - run: npx electron-builder ${{ matrix.flag }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brokipedia-${{ runner.os }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.dmg
+            desktop/dist/*.AppImage
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - env: { GH_TOKEN: "${{ github.token }}", TAG: "v${{ inputs.version }}" }
+        run: gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
